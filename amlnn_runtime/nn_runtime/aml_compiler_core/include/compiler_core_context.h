@@ -635,6 +635,65 @@ AML_COMPILER_API AmlCompilerStatus AmlTensorSetConstData(AmlTensor tensor,
                                                          const void* data,
                                                          size_t data_size);
 
+/**
+ * @brief Sparse index vector element type. Values match ADLA SparseIndexType.
+ */
+typedef enum AmlSparseIndexType {
+  kAmlSparseIndexTypeUInt8 = 0,
+  kAmlSparseIndexTypeUInt16 = 1,
+  kAmlSparseIndexTypeInt32 = 2
+} AmlSparseIndexType;
+
+/**
+ * @brief One dimension of a sparse tensor, in traversal order.
+ * Values match ADLA DimensionMetadata::Type.
+ */
+typedef enum AmlDimensionFormat {
+  kAmlDimensionFormatDense = 0,
+  kAmlDimensionFormatSparseCsr = 1
+} AmlDimensionFormat;
+
+/**
+ * @brief One sparsity dimension. Pointers are copied; they need only live
+ *        for the AmlTensorSetSparsity call.
+ * @var format                 AmlDimensionFormat.
+ * @var dense_size             Size when @p format is dense.
+ * @var segments_type          AmlSparseIndexType of @p array_segments.
+ * @var indices_type           AmlSparseIndexType of @p array_indices.
+ * @var array_segments         CSR segment array. NULL iff count is 0.
+ * @var array_segments_count   Length of @p array_segments.
+ * @var array_indices          CSR index array. NULL iff count is 0.
+ * @var array_indices_count    Length of @p array_indices.
+ */
+typedef struct AmlDimensionMetadata {
+  int format;
+  int dense_size;
+  int segments_type;
+  int indices_type;
+  const int* array_segments;
+  uint32_t array_segments_count;
+  const int* array_indices;
+  uint32_t array_indices_count;
+} AmlDimensionMetadata;
+
+/**
+ * @brief Store TFLite sparsity on the tensor (not on the DENSIFY node).
+ *        All three arrays may be empty, which clears sparsity.
+ *        Pointers are copied and need only live for this call.
+ * @param traversal_order        Traversal order. NULL iff count is 0.
+ * @param traversal_order_count  Length of @p traversal_order.
+ * @param block_map              Block map. NULL iff count is 0.
+ * @param block_map_count        Length of @p block_map.
+ * @param dim_metadata           One entry per traversal dimension.
+ *                               NULL iff count is 0.
+ * @param dim_metadata_count     Length of @p dim_metadata.
+ */
+AML_COMPILER_API AmlCompilerStatus AmlTensorSetSparsity(
+    AmlTensor tensor, const int* traversal_order,
+    uint32_t traversal_order_count, const int* block_map,
+    uint32_t block_map_count, const AmlDimensionMetadata* dim_metadata,
+    uint32_t dim_metadata_count);
+
 /* -------------------------------------------------------------------------- */
 /* Node                                                                        */
 /* -------------------------------------------------------------------------- */

@@ -34,15 +34,16 @@ extern "C" {
 /** @brief aml_compiler_core library version (semantic versioning). */
 #define AML_COMPILER_CORE_VERSION_MAJOR 1
 #define AML_COMPILER_CORE_VERSION_MINOR 0
-#define AML_COMPILER_CORE_VERSION_PATCH 0
-#define AML_COMPILER_CORE_VERSION_STRING "1.0.0"
+#define AML_COMPILER_CORE_VERSION_PATCH 3
+#define AML_COMPILER_CORE_VERSION_STRING "1.0.3"
 
 /**
  * @brief Runtime version info returned by AmlCompilerCoreGetVersion().
  * @var major  Major version (AML_COMPILER_CORE_VERSION_MAJOR).
  * @var minor  Minor version (AML_COMPILER_CORE_VERSION_MINOR).
  * @var patch  Patch version (AML_COMPILER_CORE_VERSION_PATCH).
- * @var string Embedded version label, e.g. "AML_COMPILER_CORE/1.0.0".
+ * @var string Same bytes as @ref AML_COMPILER_CORE_VERSION_ID,
+ *             e.g. "AML_COMPILER_CORE : 1.0.3".
  */
 typedef struct AmlCompilerCoreVersion {
   uint32_t major;
@@ -50,6 +51,18 @@ typedef struct AmlCompilerCoreVersion {
   uint32_t patch;
   const char* string;
 } AmlCompilerCoreVersion;
+
+/**
+ * @brief ADLA device node path, e.g. "/dev/adla0".
+ * @note Nodes are @ref AML_ADLA_DEVICE_NODE_PREFIX + decimal index.
+ */
+#define AML_ADLA_DEVICE_NODE_PREFIX "/dev/adla"
+#define AML_ADLA_MAX_DEVICE_NODES 8
+#define AML_ADLA_DEVICE_NODE_PATH_MAX 32
+
+typedef struct AmlAdlaDeviceNode {
+  char path[AML_ADLA_DEVICE_NODE_PATH_MAX];
+} AmlAdlaDeviceNode;
 
 /**
  * @brief Status codes returned by aml_compiler_core C API.
@@ -158,12 +171,36 @@ typedef struct AmlCompilerExternalOptions {
 typedef struct AmlCompilerCoreCompiledArtifactT* AmlCompilerCoreCompiledArtifact;
 
 /**
+ * @brief Version tag linked into the shared library image.
+ * @note NUL-terminated literal "AML_COMPILER_CORE : <major>.<minor>.<patch>".
+ *       Do not free. Visible without loading the library:
+ *       @c strings libaml_compiler_core.so | grep AML_COMPILER_CORE
+ */
+AML_COMPILER_API extern const char AML_COMPILER_CORE_VERSION_ID[];
+
+/**
  * @brief Query aml_compiler_core library version.
  * @return Static version struct; do not free. Never NULL.
- * @note The @c string field is embedded in the .so and visible via
- *       @c strings libaml_compiler_core.so | grep AML_COMPILER_CORE .
+ * @note @c string points at @ref AML_COMPILER_CORE_VERSION_ID.
  */
 AML_COMPILER_API const AmlCompilerCoreVersion* AmlCompilerCoreGetVersion(void);
+
+/**
+ * @brief List ADLA device nodes that exist on this machine.
+ *
+ * Scans @c AML_ADLA_DEVICE_NODE_PREFIX "0" .. "7" with access(F_OK).
+ * Order is ascending index. Only existing paths are returned.
+ *
+ * @param[out] nodes     Caller-owned array. NULL queries @p count only.
+ * @param capacity       Entries available in @p nodes. Must be 0 when
+ *                       @p nodes is NULL.
+ * @param[out] count     Total existing nodes. Must not be NULL.
+ *                       May be greater than @p capacity; only the first
+ *                       @p capacity paths are written.
+ * @return kAmlCompilerStatusOk on success.
+ */
+AML_COMPILER_API AmlCompilerStatus AmlCompilerCoreGetAdlaDeviceNodes(
+    AmlAdlaDeviceNode* nodes, size_t capacity, size_t* count);
 
 /**
  * @brief Fill @p options with default compile settings.
