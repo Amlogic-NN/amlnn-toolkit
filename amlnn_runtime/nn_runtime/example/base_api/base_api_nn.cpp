@@ -188,7 +188,7 @@ int base_api(int argc, char **argv)
     uint32_t input_size;
     uint32_t file_size;
     input_data = read_file(input_path, &file_size);
-    input_size = input_attrs[0].n_elems * sizeof(uint8_t);
+    input_size = input_attrs[0].size;
 
     // Set input
     printf("amlnn_inputs_set\n");

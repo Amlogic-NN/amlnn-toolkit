@@ -64,9 +64,9 @@ adlainfo 主要用于解析xxx.adla模型文件，可以获取version版本号�
 
 	命令:  ./adlainfo -v
 	结果:
-			ADLAInfo release version 1.7.1.3
+			ADLAInfo release version 2.0.2.0
 	解析: 
-			当前adlainfo的版本是1.7.1.3
+			当前adlainfo的版本是2.0.2.0
 
 #### 1.2 获取adla文件对应的内存信息
 	命令:  ./adlainfo -m mobilenet_v1_1.0_224_quant_u8.adla 

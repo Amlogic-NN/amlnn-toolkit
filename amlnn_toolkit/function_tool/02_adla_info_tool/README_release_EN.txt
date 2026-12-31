@@ -64,9 +64,9 @@ adlainfo Mainly used to parse ***.adla model file, you can get version version n
 
 	Command:  ./adlainfo -v
 	Results:
-			ADLAInfo release version 1.7.1.3
+			ADLAInfo release version 2.0.2.0
 	Parse: 
-			Current version of adlainfo is 1.7.1.3
+			Current version of adlainfo is 2.0.2.0
 
 #### 1.2 Get the memory information corresponding to the adla file
 	Command:  ./adlainfo -m mobilenet_v1_1.0_224_quant_u8.adla

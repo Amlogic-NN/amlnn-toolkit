@@ -13,7 +13,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-
 import sys
 import os
 from scipy import spatial
@@ -22,8 +21,6 @@ import tensorflow as tf
 import amlnn
 from amlnn.api import AMLNN
 amlnn =  AMLNN(log_level='DEBUG')
-
-
 
 class aml_nn_model:
     def __init__(self):
@@ -39,10 +36,13 @@ class aml_nn_model:
         self.groups=[32]
         self.iteration=32
         self.outdir='./'
+        self.base_output_dir='./hybrid_aml_quant_out'
         self.input_npy_path=['yolov8n_trunc_nhwc.npy']
         self.output_npy_path=['yolov8n_trunc_nhwc_out_0.npy']
-        self.activation_quant_algo=["normal",'percentile',"histogram","omse"]
-        self.weight_quant_algo =["lsq","decoupleQ"]
+        #self.activation_quant_algo=["normal",'percentile',"histogram","omse"]
+        self.activation_quant_algo=["normal",'percentile',"histogram","omse",'symm_hist_percentile', 'asymm_hist_percentile', 'asymm_hist_mse', 'symm_hist_mse', 'asymm_hist_kl', 'symm_hist_kl']
+        self.w4a8_weight_quant_algo =["lsq","decoupleQ"]
+        self.w4a16_weight_quant_algo =["lsq","decoupleQ","sinq"]
         self.inference_input_type="float32"
         self.inference_output_type="float32"
 
@@ -51,6 +51,8 @@ class aml_nn_model:
         self.omse_range =[80,85,90,95,98]
         self.omse_step =[0.01,0.012,0.014,0.016,0.018,0.02]
         self.num_histogram_bins = [2048, 4096, 8192 , 12288,16384]
+        #self.asymm_kl_start_ratio=[0.5,0.6,0.7,0.8,0.9]
+        self.asymm_kl_start_ratio=[0.5,0.6]
         os.environ['AMLNN_ENABLE_CHANNEL_LAST_IO']=str(True)
         self.result="test_result.txt"
         self.output=[]
@@ -84,7 +86,7 @@ class aml_nn_model:
             print("\nOutput[{}]: index:{}, shape:{}, dtype:{}, quantization:{}".format(i, index, name, shape, dtype, quantization))
             out = interpreter.get_tensor(index)
             self.output.append(out)
-        os.system("rm -rf {} ".format(self.middle_tflite))
+        #os.system("rm -rf {} ".format(self.middle_tflite))
 
     def compute_euclidean_dis_and_cos(self):
         if len(self.output) != len(self.output_npy_path):
@@ -132,62 +134,103 @@ def main(argv):
         amlnn.load_pytorch(aml_model.model_path)
     elif aml_model.model_type=="onnx":
         amlnn.load_onnx(aml_model.model_path)
+    file_prefix = "mobilenetv2"
     if aml_model.quantized_dtype=="w4a8":
+        quantized_dtype="w4a8"
         for hybrid_ratio in aml_model.hybrid_ratio_all:
             for groups in aml_model.groups:
                 for activation_quant_algo in aml_model.activation_quant_algo:
                     if activation_quant_algo=="percentile":
-                        for percentile_sigma in aml_model.percentile_sigma:
-                            for percentile_alpha in aml_model.percentile_alpha:
-
-                                amlnn.config(normalization_mean=aml_model.normalization_mean,
-                                            normalization_std=aml_model.normalization_std, 
-                                            quantized_dtype='w4a8',
-                                            activation_quant_algo=activation_quant_algo,
-                                            target_platform='PRODUCT_PID0XA003', 
-                                            export_intermediate=True,
-                                            output_dir=aml_model.outdir,
-                                            percentile_sigma=percentile_sigma,
-                                            percentile_alpha=percentile_alpha,
-                                            inference_input_type=aml_model.inference_input_type,
-                                            inference_output_type=aml_model.inference_output_type,
-                                            hybrid_ratio=hybrid_ratio,
-                                            group_size=groups)
-                                amlnn.compile(dataset=aml_model.source_file, iterations=aml_model.iteration)
-                                aml_model.middle_tflite=amlnn.base.params_config["model_ir_path"]
-                                cmd_line=" -- activation_quant_algo {} --percentile_sigma {} --percentile_alpha {} --hybrid_ratio {} --group_size {}".format(
-                                activation_quant_algo,percentile_sigma,percentile_alpha,hybrid_ratio,groups)
-                                aml_model.test_result(cmd_line)
+                        for weight_quant_algo in aml_model.w4a8_weight_quant_algo:
+                            for percentile_sigma in aml_model.percentile_sigma:
+                                for percentile_alpha in aml_model.percentile_alpha:
+                                    dir_tag = (
+                                        f"act_{activation_quant_algo}_"
+                                        f"wt_{weight_quant_algo}_"
+                                        f"{quantized_dtype}_"
+                                        f"in_{aml_model.inference_input_type}_"
+                                        f"out_{aml_model.inference_output_type}_"
+                                        f"sigma{percentile_sigma}_alpha{percentile_alpha}"
+                                        f"hybrid_ratio{hybrid_ratio}"
+                                    )
+                                    output_dir = os.path.join(aml_model.base_output_dir, file_prefix,dir_tag)
+                                    os.makedirs(output_dir, exist_ok=True)
+                                    amlnn.config(normalization_mean=aml_model.normalization_mean,
+                                                normalization_std=aml_model.normalization_std,
+                                                quantized_dtype='w4a8',
+                                                activation_quant_algo=activation_quant_algo,
+                                                weight_quant_algo=weight_quant_algo,
+                                                target_platform='PRODUCT_PID0XA003',
+                                                export_intermediate=True,
+                                                output_dir=output_dir,
+                                                percentile_sigma=percentile_sigma,
+                                                percentile_alpha=percentile_alpha,
+                                                inference_input_type=aml_model.inference_input_type,
+                                                inference_output_type=aml_model.inference_output_type,
+                                                hybrid_ratio=hybrid_ratio,
+                                                group_size=groups)
+                                    amlnn.compile(dataset=aml_model.source_file, iterations=aml_model.iteration)
+                                    aml_model.middle_tflite=amlnn.base.params_config["model_ir_path"]
+                                    cmd_line=" -- activation_quant_algo {} --weight_quant_algo {} --percentile_sigma {} --percentile_alpha {} --hybrid_ratio {} --group_size {}".format(
+                                    activation_quant_algo,weight_quant_algo,percentile_sigma,percentile_alpha,hybrid_ratio,groups)
+                                    aml_model.test_result(cmd_line)
                     elif activation_quant_algo=="omse":
-                        for omse_range in aml_model.omse_range:
-                            for omse_steps in aml_model.omse_step:
-                                amlnn.config(normalization_mean=aml_model.normalization_mean,
-                                            normalization_std=aml_model.normalization_std, 
-                                            quantized_dtype='w4a8',
-                                            activation_quant_algo=activation_quant_algo, 
-                                            target_platform='PRODUCT_PID0XA003', 
-                                            export_intermediate=True,
-                                            output_dir=aml_model.outdir,
-                                            omse_range=omse_range,
-                                            omse_steps=omse_steps,
-                                            inference_input_type=aml_model.inference_input_type,
-                                            inference_output_type=aml_model.inference_output_type,
-                                            hybrid_ratio=hybrid_ratio,
-                                            group_size=groups)
-                                amlnn.compile(dataset=aml_model.source_file, iterations=aml_model.iteration)
-                                aml_model.middle_tflite=amlnn.base.params_config["model_ir_path"]
-                                cmd_line=" -- activation_quant_algo {} --omse_steps {} --omse_range {} --hybrid_ratio {} --group_size {} ".format(
-                                activation_quant_algo,omse_steps,omse_range,hybrid_ratio,groups)
-                                aml_model.test_result(cmd_line)
+                        for weight_quant_algo in aml_model.w4a8_weight_quant_algo:
+                            for omse_range in aml_model.omse_range:
+                                for omse_steps in aml_model.omse_step:
+                                    dir_tag = (
+                                        f"act_{activation_quant_algo}_"
+                                        f"wt_{weight_quant_algo}_"
+                                        f"{quantized_dtype}_"
+                                        f"in_{aml_model.inference_input_type}_"
+                                        f"out_{aml_model.inference_output_type}_"
+                                        f"omseRange{omse_range}_omseStep{omse_steps}"
+                                        f"hybrid_ratio{hybrid_ratio}"
+                                    )
+                                    output_dir = os.path.join(aml_model.base_output_dir, file_prefix,dir_tag)
+                                    os.makedirs(output_dir, exist_ok=True)
+                                    amlnn.config(normalization_mean=aml_model.normalization_mean,
+                                                normalization_std=aml_model.normalization_std,
+                                                quantized_dtype='w4a8',
+                                                activation_quant_algo=activation_quant_algo,
+                                                weight_quant_algo=weight_quant_algo,
+                                                target_platform='PRODUCT_PID0XA003',
+                                                export_intermediate=True,
+                                                output_dir=output_dir,
+                                                omse_range=omse_range,
+                                                omse_steps=omse_steps,
+                                                inference_input_type=aml_model.inference_input_type,
+                                                inference_output_type=aml_model.inference_output_type,
+                                                hybrid_ratio=hybrid_ratio,
+                                                group_size=groups)
+                                    amlnn.compile(dataset=aml_model.source_file, iterations=aml_model.iteration)
+                                    aml_model.middle_tflite=amlnn.base.params_config["model_ir_path"]
+                                    cmd_line=" -- activation_quant_algo {} --weight_quant_algo {} --omse_steps {} --omse_range {} --hybrid_ratio {} --group_size {} ".format(
+                                    activation_quant_algo,weight_quant_algo,omse_steps,omse_range,hybrid_ratio,groups)
+                                    aml_model.test_result(cmd_line)
                     elif activation_quant_algo=="histogram":
                         for histogram_bins in aml_model.num_histogram_bins:
+                            for weight_quant_algo in aml_model.w4a8_weight_quant_algo:
+                                dir_tag = (
+                                    f"act_{activation_quant_algo}_"
+                                    f"wt_{weight_quant_algo}_"
+                                    f"{quantized_dtype}_"
+                                    f"in_{aml_model.inference_input_type}_"
+                                    f"out_{aml_model.inference_output_type}_"
+                                    f"bins{histogram_bins}"
+                                    f"hybrid_ratio{hybrid_ratio}"
+                                )
+                                output_dir = os.path.join(aml_model.base_output_dir, file_prefix,dir_tag)
+                                os.makedirs(output_dir, exist_ok=True)
+
                                 amlnn.config(normalization_mean=aml_model.normalization_mean,
-                                            normalization_std=aml_model.normalization_std, 
+                                            normalization_std=aml_model.normalization_std,
                                             quantized_dtype='w4a8',
                                             activation_quant_algo=activation_quant_algo,
-                                            target_platform='PRODUCT_PID0XA003', 
+                                            weight_quant_algo=weight_quant_algo,
+                                            target_platform='PRODUCT_PID0XA003',
                                             export_intermediate=True,
-                                            output_dir=aml_model.outdir,
+                                            output_dir=output_dir,
                                             histogram_bins=histogram_bins,
                                             inference_input_type=aml_model.inference_input_type,
                                             inference_output_type=aml_model.inference_output_type,
@@ -195,35 +238,188 @@ def main(argv):
                                             group_size=groups)
                                 amlnn.compile(dataset=aml_model.source_file, iterations=aml_model.iteration)
                                 aml_model.middle_tflite=amlnn.base.params_config["model_ir_path"]
-                                cmd_line=" -- activation_quant_algo {} --histogram_bins {} --hybrid_ratio {} --group_size {} ".format(
-                                activation_quant_algo,histogram_bins,hybrid_ratio,groups)
+                                cmd_line=" -- activation_quant_algo {} --weight_quant_algo {} --histogram_bins {} --hybrid_ratio {} --group_size {} ".format(
+                                activation_quant_algo,weight_quant_algo,histogram_bins,hybrid_ratio,groups)
                                 aml_model.test_result(cmd_line)
                     elif activation_quant_algo=="normal":
-                        amlnn.config(normalization_mean=aml_model.normalization_mean,
-                                    normalization_std=aml_model.normalization_std, 
-                                    quantized_dtype='w4a8',
-                                    activation_quant_algo=activation_quant_algo, 
-                                    target_platform='PRODUCT_PID0XA003', 
-                                    export_intermediate=True,
-                                    output_dir=aml_model.outdir,
-                                    inference_input_type=aml_model.inference_input_type,
-                                    inference_output_type=aml_model.inference_output_type,
-                                    hybrid_ratio=hybrid_ratio,
-                                    group_size=groups)
-                        amlnn.compile(dataset=aml_model.source_file, iterations=aml_model.iteration)
-                        aml_model.middle_tflite=amlnn.base.params_config["model_ir_path"]
-                        cmd_line=" -- activation_quant_algo {} --hybrid_ratio {} --group_size {}  ".format(
-                        activation_quant_algo,hybrid_ratio,groups)
-                        aml_model.test_result(cmd_line)
-    elif  aml_model.quantized_dtype=="w4a16": 
+                        for weight_quant_algo in aml_model.w4a8_weight_quant_algo:
+                            dir_tag = (
+                            f"act_{activation_quant_algo}_"
+                            f"wt_{weight_quant_algo}_"
+                            f"{quantized_dtype}_"
+                            f"in_{aml_model.inference_input_type}_"
+                            f"out_{aml_model.inference_output_type}"
+                            f"hybrid_ratio{hybrid_ratio}"
+                            )
+                            output_dir = os.path.join(aml_model.base_output_dir, file_prefix,dir_tag)
+                            os.makedirs(output_dir, exist_ok=True)
+                            amlnn.config(normalization_mean=aml_model.normalization_mean,
+                                        normalization_std=aml_model.normalization_std,
+                                        quantized_dtype='w4a8',
+                                        activation_quant_algo=activation_quant_algo,
+                                        weight_quant_algo=weight_quant_algo,
+                                        target_platform='PRODUCT_PID0XA003',
+                                        export_intermediate=True,
+                                        output_dir=aml_model.outdir,
+                                        inference_input_type=aml_model.inference_input_type,
+                                        inference_output_type=aml_model.inference_output_type,
+                                        hybrid_ratio=hybrid_ratio,
+                                        group_size=groups)
+                            amlnn.compile(dataset=aml_model.source_file, iterations=aml_model.iteration)
+                            aml_model.middle_tflite=amlnn.base.params_config["model_ir_path"]
+                            cmd_line=" -- activation_quant_algo {} --weight_quant_algo {} --hybrid_ratio {} --group_size {}  ".format(
+                            activation_quant_algo,weight_quant_algo,hybrid_ratio,groups)
+                            aml_model.test_result(cmd_line)
+
+
+                    elif activation_quant_algo in ["symm_hist_percentile","asymm_hist_percentile"]:
+                        for histogram_bins in aml_model.num_histogram_bins:
+                            for percentile_alpha in aml_model.percentile_alpha:
+                                for weight_quant_algo in aml_model.w4a8_weight_quant_algo:
+                                    dir_tag = (
+                                        f"act_{activation_quant_algo}_"
+                                        f"wt_{weight_quant_algo}_"
+                                        f"{quantized_dtype}_"
+                                        f"in_{aml_model.inference_input_type}_"
+                                        f"out_{aml_model.inference_output_type}_"
+                                        f"bins{histogram_bins}_alpha{percentile_alpha}"
+                                        f"hybrid_ratio{hybrid_ratio}"
+                                    )
+                                    output_dir = os.path.join(aml_model.base_output_dir, file_prefix,dir_tag)
+                                    os.makedirs(output_dir, exist_ok=True)
+                                    amlnn.config(normalization_mean=aml_model.normalization_mean,
+                                                normalization_std=aml_model.normalization_std,
+                                                quantized_dtype='w4a8',
+                                                activation_quant_algo=activation_quant_algo,
+                                                weight_quant_algo=weight_quant_algo,
+                                                target_platform='PRODUCT_PID0XA003',
+                                                export_intermediate=True,
+                                                output_dir=output_dir,
+                                                percentile_alpha=percentile_alpha,
+                                                histogram_bins=histogram_bins,
+                                                inference_input_type=aml_model.inference_input_type,
+                                                inference_output_type=aml_model.inference_output_type,
+                                                hybrid_ratio=hybrid_ratio,
+                                                group_size=groups)
+                                    amlnn.compile(dataset=aml_model.source_file, iterations=aml_model.itreation)
+                                    aml_model.middle_tflite=amlnn.base.params_config["model_ir_path"]
+                                    cmd_line=" -- activation_quant_algo {} --histogram_bins {} --percentile_alpha {} --weight_quant_algo {} --hybrid_ratio {} --group_size {}".format(
+                                        activation_quant_algo,histogram_bins,percentile_alpha,weight_quant_algo,hybrid_ratio,groups)
+                                    aml_model.test_result(cmd_line)
+
+                    elif activation_quant_algo in ["symm_hist_mse",'asymm_hist_mse']:
+                        for histogram_bins in aml_model.num_histogram_bins:
+                            for weight_quant_algo in aml_model.w4a8_weight_quant_algo:
+                                dir_tag = (
+                                    f"act_{activation_quant_algo}_"
+                                    f"wt_{weight_quant_algo}_"
+                                    f"{quantized_dtype}_"
+                                    f"in_{aml_model.inference_input_type}_"
+                                    f"out_{aml_model.inference_output_type}_"
+                                    f"bins{histogram_bins}"
+                                    f"hybrid_ratio{hybrid_ratio}"
+                                )
+                                output_dir = os.path.join(aml_model.base_output_dir, file_prefix,dir_tag)
+                                os.makedirs(output_dir, exist_ok=True)
+                                amlnn.config(normalization_mean=aml_model.normalization_mean,
+                                            normalization_std=aml_model.normalization_std,
+                                            quantized_dtype=quantized_dtype,
+                                            activation_quant_algo=activation_quant_algo,
+                                            weight_quant_algo=weight_quant_algo,
+                                            target_platform='PRODUCT_PID0XA003',
+                                            export_intermediate=True,
+                                            output_dir=output_dir,
+                                            histogram_bins=histogram_bins,
+                                            inference_input_type=aml_model.inference_input_type,
+                                            inference_output_type=aml_model.inference_output_type,
+                                            hybrid_ratio=hybrid_ratio,
+                                            group_size=groups
+                                            )
+                                amlnn.compile(dataset=aml_model.source_file, iterations=aml_model.itreation)
+                                aml_model.middle_tflite=amlnn.base.params_config["model_ir_path"]
+                                cmd_line=" -- activation_quant_algo {} --histogram_bins {} --weight_quant_algo {} --hybrid_ratio {} --group_size {}".format(
+                                    activation_quant_algo,histogram_bins,weight_quant_algo,hybrid_ratio,groups)
+                                aml_model.test_result(cmd_line)
+
+                    elif activation_quant_algo in ['asymm_hist_kl']:
+                        for histogram_bins in aml_model.num_histogram_bins:
+                            for asymm_kl_start_ratio in aml_model.asymm_kl_start_ratio:
+                                for weight_quant_algo in aml_model.w4a8_weight_quant_algo:
+                                    dir_tag = (
+                                        f"act_{activation_quant_algo}_"
+                                        f"wt_{weight_quant_algo}_"
+                                        f"{quantized_dtype}_"
+                                        f"in_{aml_model.inference_input_type}_"
+                                        f"out_{aml_model.inference_output_type}_"
+                                        f"bins{histogram_bins}_klratio{asymm_kl_start_ratio}"
+                                        f"hybrid_ratio{hybrid_ratio}"
+                                    )
+                                    output_dir = os.path.join(aml_model.base_output_dir, file_prefix,dir_tag)
+                                    os.makedirs(output_dir, exist_ok=True)
+                                    amlnn.config(normalization_mean=aml_model.normalization_mean,
+                                                normalization_std=aml_model.normalization_std,
+                                                quantized_dtype=quantized_dtype,
+                                                activation_quant_algo=activation_quant_algo,
+                                                weight_quant_algo=weight_quant_algo,
+                                                target_platform='PRODUCT_PID0XA003',
+                                                export_intermediate=True,
+                                                output_dir=output_dir,
+                                                asymm_kl_start_ratio=asymm_kl_start_ratio,
+                                                histogram_bins=histogram_bins,
+                                                inference_input_type=aml_model.inference_input_type,
+                                                inference_output_type=aml_model.inference_output_type,
+                                                hybrid_ratio=hybrid_ratio,
+                                                group_size=groups
+                                                )
+                                    amlnn.compile(dataset=aml_model.source_file, iterations=aml_model.itreation)
+                                    aml_model.middle_tflite=amlnn.base.params_config["model_ir_path"]
+                                    cmd_line=" -- activation_quant_algo {} --histogram_bins {} --asymm_kl_start_ratio {} --weight_quant_algo {} --hybrid_ratio {} --group_size {}".format(
+                                        activation_quant_algo,histogram_bins,asymm_kl_start_ratio,weight_quant_algo,hybrid_ratio,groups)
+                                    aml_model.test_result(cmd_line)
+
+
+                    elif activation_quant_algo in ['symm_hist_kl']:
+                        for histogram_bins in aml_model.num_histogram_bins:
+                            for weight_quant_algo in aml_model.w4a8_weight_quant_algo:
+                                dir_tag = (
+                                    f"act_{activation_quant_algo}_"
+                                    f"wt_{weight_quant_algo}_"
+                                    f"{quantized_dtype}_"
+                                    f"in_{aml_model.inference_input_type}_"
+                                    f"out_{aml_model.inference_output_type}_"
+                                    f"bins{histogram_bins}"
+                                )
+                                output_dir = os.path.join(aml_model.base_output_dir, file_prefix,dir_tag)
+                                os.makedirs(output_dir, exist_ok=True)
+                                amlnn.config(normalization_mean=aml_model.normalization_mean,
+                                            normalization_std=aml_model.normalization_std,
+                                            quantized_dtype=quantized_dtype,
+                                            activation_quant_algo=activation_quant_algo,
+                                            weight_quant_algo=weight_quant_algo,
+                                            target_platform='PRODUCT_PID0XA003',
+                                            export_intermediate=True,
+                                            output_dir=output_dir,
+                                            histogram_bins=histogram_bins,
+                                            inference_input_type=aml_model.inference_input_type,
+                                            inference_output_type=aml_model.inference_output_type,
+                                            hybrid_ratio=hybrid_ratio,
+                                            group_size=groups)
+                                amlnn.compile(dataset=aml_model.source_file, iterations=aml_model.itreation)
+                                aml_model.middle_tflite=amlnn.base.params_config["model_ir_path"]
+                                cmd_line=" -- activation_quant_algo {} --histogram_bins {} --weight_quant_algo {} --hybrid_ratio {} --group_size {}".format(
+                                    activation_quant_algo,histogram_bins,weight_quant_algo,hybrid_ratio,groups)
+                                aml_model.test_result(cmd_line)
+
+
+    elif  aml_model.quantized_dtype=="w4a16":
         for hybrid_ratio in aml_model.hybrid_ratio_all:
             for groups in aml_model.groups:
-                for weight_quant_algo in aml_model.weight_quant_algo:
+                for weight_quant_algo in aml_model.w4a16_weight_quant_algo:
                     amlnn.config(normalization_mean=aml_model.normalization_mean,
-                                    normalization_std=aml_model.normalization_std, 
+                                    normalization_std=aml_model.normalization_std,
                                     quantized_dtype='w4a16',
                                     weight_quant_algo=weight_quant_algo,
-                                    target_platform='PRODUCT_PID0XA003', 
+                                    target_platform='PRODUCT_PID0XA003',
                                     export_intermediate=True,
                                     output_dir=aml_model.outdir,
                                     inference_input_type=aml_model.inference_input_type,
@@ -235,9 +431,6 @@ def main(argv):
                     cmd_line=" -- weight_quant_algo {} --hybrid_ratio {} --group_size {}  ".format(
                     weight_quant_algo,hybrid_ratio,groups)
                     aml_model.test_result(cmd_line)
-    
-
-
 
 if __name__ == '__main__':
     main(sys.argv)

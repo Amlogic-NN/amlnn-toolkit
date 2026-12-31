@@ -53,9 +53,7 @@ def parse_args():
     parser.add_argument("--temperature", type=float, default=1.0, help="Softmax temperature")
     parser.add_argument("--repeat-penalty", type=float, default=1.1, dest="repeat_penalty", help="Repeat penalty factor")
     parser.add_argument("--log-level", default="ERROR", dest="log_level", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
-    parser.add_argument("--img-start", default="<|vision_start|>")
-    parser.add_argument("--img-end", default="<|vision_end|>")
-    parser.add_argument("--img-content", default="<image>")
+    parser.add_argument("--img-content", default="<__media__>")
     return parser.parse_args()
 
 
@@ -124,8 +122,6 @@ def main():
                 enable_think=False,
                 role="user",
                 images=images or None,
-                img_start=args.img_start,
-                img_end=args.img_end,
                 img_content=args.img_content,
             )
             if not result["text"].endswith("\n"):

@@ -1,4 +1,34 @@
 ##########################################################
+Release notes for amllite_v1.5.0, 2026.12
+
+Change Lists:
+
+New Feature:
+    1. adapted for llmsdk_v1.5.0
+
+Solve bugs:
+
+##########################################################
+Release notes for amllite_v1.4.0, 2026.11
+
+Change Lists:
+
+New Feature:
+    1. adapted for llmsdk_v1.4.0
+
+Solve bugs:
+
+##########################################################
+Release notes for amllite_v1.3.0, 2026.10
+
+Change Lists:
+
+New Feature:
+    1. adapted for llmsdk_v1.3.0
+
+Solve bugs:
+
+##########################################################
 Release notes for amllite_v1.2.0, 2026.08
 
 Change Lists:

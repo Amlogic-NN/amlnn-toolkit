@@ -1,4 +1,14 @@
 ##########################################################
+Release notes for amlnnlite_v1.2.0, 2026.12
+
+Change Lists:
+
+New Feature:
+    1. adapted for nnsdk2_v1.2.0
+
+Solve bugs:
+
+##########################################################
 Release notes for amlnnlite_v1.0.0, 2026.05
 
 Change Lists:

@@ -37,7 +37,7 @@ static void print_usage(const char* exe)
     printf("\n");
     printf("After model loading, input image path first, then prompt.\n");
     printf("Leave image path empty to run normal LLM chat.\n");
-    printf("When an image is loaded, '<image>' in prompt controls image position.\n");
+    printf("When an image is loaded, '<__media__>' in prompt controls image position.\n");
 }
 
 static const char* get_arg(int argc, char** argv, const char* name)
@@ -133,17 +133,11 @@ int main(int argc, char** argv)
     memset(&run_config, 0, sizeof(run_config));
     run_config.run_mode = AML_LLM_RUN_GENERATE;
 
-    const char* img_content = "<image>";
-    const char* img_start = "<|vision_start|>";
-    const char* img_end = "<|vision_end|>";
-    // const char* img_start = "<img>";
-    // const char* img_end = "</img>";
+    const char* img_content = "<__media__>";
 
     printf("\nVLM model loaded. Use /image <path> to append images, then enter a prompt.\n");
     printf("Leave image path empty, or use an invalid path, to run normal LLM chat.\n");
     printf("Commands: exit, new_talk, break\n");
-    printf("img_start: %s\n", img_start);
-    printf("img_end: %s\n", img_end);
     printf("img_content: %s\n", img_content);
 
     std::vector<AML_LLMImageInput> images;
@@ -228,10 +222,8 @@ int main(int argc, char** argv)
             input.input_type = AML_LLM_INPUT_MULTIMODAL;
             input.multimodal_input.prompt = prompt.c_str();
             input.multimodal_input.img_inputs = images.data();
-            input.multimodal_input.img_count = (uint32_t)images.size();
+            input.multimodal_input.media_count = (uint32_t)images.size();
             input.multimodal_input.img_content = img_content;
-            input.multimodal_input.img_start = img_start;
-            input.multimodal_input.img_end = img_end;
         }
         else
         {

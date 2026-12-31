@@ -1,4 +1,53 @@
 ##########################################################
+Release notes for llmsdk_v1.5.0, 2026.11
+
+Change Lists:
+
+New Feature:
+    1.[llmsdk] added llm-server
+    2.[llmsdk] updated samplinglib
+    3.[llmsdk] added support for automatic KV cache reuse within run
+    4.[llmsdk] added support for automatic management of multiple sessions
+    5.[llmsdk] unified the decode flow for LLM and VLM
+    6.[llmsdk] added support for text, image, and audio MESSAGES input
+    7.[llmsdk] added support for Qwen3-ASR
+
+Solve bugs:
+
+##########################################################
+Release notes for llmsdk_v1.4.0, 2026.11
+
+Change Lists:
+
+New Feature:
+    1.[llmsdk] support driver v2.0.2.231.231.0
+    2.[llmsdk] added support for llm weight reuse
+    3.[llmsdk] added support for qwen3.5 vlm
+    4.[llmsdk] added support for EOG stop tokens
+
+Solve bugs:
+    1.[llmsdk] fix repeat_penalty not taking effect in basic sampling
+    2.[llmsdk] fix api usage, use AdlaSetEmbeddingTokens_V2 for vlm
+    3.[llmsdk] fix qwen3.5-4b vlm initialization oom
+
+##########################################################
+Release notes for llmsdk_v1.3.0, 2026.10
+
+Change Lists:
+
+New Feature:
+    1. support driver v2.0.2.6.5.0
+    2. added support for qwen3.5
+    3. added support for gemma4 vlm
+    4. increased prompt size from 4K to 8K
+    5. added support for system prompt cache
+    6. added support for kv cache, restore history session
+    7. added support for loading models from memory
+    8. added support for vlm embedding
+
+Solve bugs:
+
+##########################################################
 Release notes for llmsdk_v1.2.1, 2026.09
 
 Change Lists:

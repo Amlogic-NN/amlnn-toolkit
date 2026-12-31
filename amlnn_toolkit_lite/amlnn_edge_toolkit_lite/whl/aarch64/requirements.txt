@@ -1,4 +1,5 @@
+# base
 easydict==1.13
-numpy==1.24.4
+numpy>=1.26,<3
 plotly==5.22.0
-pillow==12.2.0
+pillow==10.3.0

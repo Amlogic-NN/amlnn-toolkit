@@ -63,6 +63,8 @@ typedef enum _amlnn_query_cmd
     AMLNN_QUERY_NPU_CORE_STATUS = 10,     /* query NPU core status. (Only supports ADLA NPU) */
     AMLNN_QUERY_SUBGRAPH_NUM = 11,        /* query the number of subgraphs/submodels. */
     AMLNN_QUERY_INPUT_MEAN_STD = 12,      /* query input normalization mean and std. (Only supports ADLA NPU) */
+    AMLNN_QUERY_CURRENT_PERF_DETAIL = 13, /* query profiling data of the selected subgraph/submodel,
+                                             uses the same enable_perf, perf_detail_path and run requirements as AMLNN_QUERY_PERF_DETAIL. (Only supports ADLA NPU) */
     AMLNN_QUERY_CMD_MAX
 } amlnn_query_cmd;
 
@@ -182,7 +184,7 @@ typedef struct _amlnn_input_range
 } amlnn_input_range;
 
 /*
-    The information for AMLNN_QUERY_PERF_DETAIL. (Only supports ADLA NPU)
+    The information for AMLNN_QUERY_PERF_DETAIL/AMLNN_QUERY_CURRENT_PERF_DETAIL. (Only supports ADLA NPU)
 */
 typedef struct _amlnn_profiling_data
 {
@@ -257,12 +259,14 @@ typedef enum _amlnn_backend_type
 
 /*
     The model task priority for init.
+    1 to 1001 map to ADLA priorities 0 to 1000, smaller values mean higher priority.
 */
 typedef enum _amlnn_model_task_prior
 {
-    AMLNN_MODEL_TASK_PRIOR_MEDIUM = 0,              /* medium model task priority */
-    AMLNN_MODEL_TASK_PRIOR_LOW = 1,                 /* low model task priority */
-    AMLNN_MODEL_TASK_PRIOR_HIGH = 2,                /* high model task priority */
+    AMLNN_MODEL_TASK_PRIOR_DEFAULT = 0,             /* default model task priority */
+    AMLNN_MODEL_TASK_PRIOR_HIGH = 1,                /* highest model task priority */
+    AMLNN_MODEL_TASK_PRIOR_MEDIUM = 4,              /* medium model task priority */
+    AMLNN_MODEL_TASK_PRIOR_LOW = 1001,              /* lowest model task priority */
     AMLNN_MODEL_TASK_PRIORITY_MAX
 } amlnn_model_task_priority;
 
@@ -273,7 +277,7 @@ typedef struct _amlnn_init_config
 {
     amlnn_backend_type backend_type;                /* backend type. (The following parameters only supports ADLA NPU) */
     uint32_t flags;                                 /* init flags. (TODO) */
-    amlnn_model_task_priority task_priority;        /* model task priority. */
+    uint32_t task_priority;                         /* model task priority. (see amlnn_model_task_priority) */
     uint32_t timeout_ms;                            /* timeout for invoke. */
     uint32_t enable_perf;                           /* enable to get perf data (1: Enable, 0: Disable). */
     const char* perf_detail_path;                   /* output path for perf detail txt. */
@@ -318,7 +322,8 @@ typedef struct _amlnn_dma_memory
     void* viraddr;                                  /* virtual address. */
     void* phyaddr;                                  /* physical address. */
     uint32_t index;                                 /* memory index identifier. */
-    uint32_t size;                                  /* requested memory bytes size. */
+    int64_t size;                                   /* requested memory bytes size. */
+    int32_t fd;                                     /* external DMA-BUF file descriptor, only used for AMLNN_EXT_BUFFER_DMA_BUF; -1 is invalid. */
 } amlnn_dma_memory;
 
 /*
@@ -340,6 +345,7 @@ typedef enum _amlnn_ext_buffer_type
     AMLNN_EXT_BUFFER_VIRTUAL_ADDR = 0,              /* virtual address. */
     AMLNN_EXT_BUFFER_PHYS_ADDR = 1,                 /* physical address. */
     AMLNN_EXT_BUFFER_SECURE_PHYS_ADDR = 2,          /* secure physical address. */
+    AMLNN_EXT_BUFFER_DMA_BUF = 3,                   /* external DMA-BUF file descriptor. */
     AMLNN_EXT_BUFFER_TYPE_MAX
 } amlnn_ext_buffer_type;
 

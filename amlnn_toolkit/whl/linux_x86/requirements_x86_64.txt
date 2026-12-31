@@ -12,3 +12,4 @@ immutabledict
 onnxsim==0.6.4
 tensorflow==2.21.0
 tf_keras==2.21.0
+amlnn_link>=0.1.0,<0.2.0

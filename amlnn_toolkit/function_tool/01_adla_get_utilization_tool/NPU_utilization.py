@@ -1,23 +1,8 @@
 #!/usr/bin/env python3
 
-#
-# Copyright (C) 2024–2025 Amlogic, Inc. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-#
-
 import subprocess
 import re
+import argparse
 try:
     import curses
 except Exception:
@@ -28,7 +13,7 @@ import os
 import platform
 import sys
 
-__version__ = "1.2"
+__version__ = "1.3"
 
 logo = [
     r"                   __            _     ",
@@ -39,10 +24,15 @@ logo = [
     r"                       /____/          "
 ]
 
-SOC_OTHERS = "/sys/class/adla/adla0/device/debug/utilization"
+ADLA_SYSFS_ROOT = "/sys/class/adla"
 SOC_C302 = "/proc/mbp/adla_utilization"
-NN_LOADING_OTHERS = "/sys/class/adla/adla0/device/debug/nn_loading"
 NN_LOADING_C302 = "/proc/mbp/adla_nn_loading"    # to do, not support for C302.
+
+# Cached ADLA device names and debug node paths. Devices are discovered at runtime
+# so adla0/adla1/... are all monitored instead of hardcoding a single instance.
+_adla_devices_cache = None
+_utilization_nodes_cache = None
+_nn_loading_nodes_cache = None
 
 # Detection System Architecture
 def detect_architecture():
@@ -53,9 +43,180 @@ def detect_architecture():
 # Global variable: Whether it is an arm64 architecture
 IS_ARM64 = detect_architecture()
 
+# Selected ADB serial when monitoring from a host PC. None means local/on-device.
+ADB_SERIAL = None
+ADB_ROOT_WAIT_SEC = 20
+
 # CPU statistics cache, used to avoid waiting for each call
 _cpu_stats_cache = None
 _cpu_stats_cache_time = 0
+
+def run_adb(args, use_serial=True, timeout=None):
+    """Run an adb command, optionally targeting the selected device serial."""
+    cmd = ["adb"]
+    if use_serial and ADB_SERIAL:
+        cmd += ["-s", ADB_SERIAL]
+    cmd += list(args)
+    return subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=timeout,
+    )
+
+def _decode_output(data):
+    return (data or b"").decode(errors="ignore").strip()
+
+def list_adb_devices():
+    """Return ADB devices as [{'serial': ..., 'state': ...}, ...]."""
+    try:
+        p = subprocess.run(
+            ["adb", "devices"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except FileNotFoundError:
+        print("Error: adb not found. Please install Android platform-tools and ensure adb is in PATH.")
+        sys.exit(1)
+
+    devices = []
+    out = _decode_output(p.stdout)
+    for line in out.splitlines():
+        line = line.strip()
+        if not line or line.lower().startswith("list of devices"):
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        devices.append({"serial": parts[0], "state": parts[1]})
+    return devices
+
+def _print_adb_devices(devices, title):
+    print(title)
+    for idx, dev in enumerate(devices, 1):
+        print(f"  [{idx}] {dev['serial']}    {dev['state']}")
+
+def select_adb_serial(requested_serial=None):
+    """Select which ADB device to monitor. Prompt when multiple devices are present."""
+    devices = list_adb_devices()
+    ready = [d for d in devices if d["state"] == "device"]
+    unavailable = [d for d in devices if d["state"] != "device"]
+
+    if requested_serial:
+        matched = [d for d in devices if d["serial"] == requested_serial]
+        if not matched:
+            print(f"Error: ADB device '{requested_serial}' was not found.")
+            if devices:
+                _print_adb_devices(devices, "Currently visible ADB devices:")
+            else:
+                print("No ADB devices detected.")
+            sys.exit(1)
+        if matched[0]["state"] != "device":
+            print(f"Error: ADB device '{requested_serial}' is '{matched[0]['state']}', not ready.")
+            sys.exit(1)
+        return requested_serial
+
+    if not ready:
+        print("Error: no usable ADB device found.")
+        if unavailable:
+            _print_adb_devices(unavailable, "Detected ADB devices that are not ready:")
+        else:
+            print("Please connect a board and run: adb devices")
+        sys.exit(1)
+
+    if len(ready) == 1:
+        if unavailable:
+            _print_adb_devices(unavailable, "Ignoring ADB devices that are not ready:")
+        return ready[0]["serial"]
+
+    _print_adb_devices(ready, "Multiple ADB devices detected. Please specify which one to monitor:")
+    if unavailable:
+        _print_adb_devices(unavailable, "ADB devices that are not ready:")
+
+    if not sys.stdin.isatty():
+        print("Error: multiple ADB devices found. Re-run with -s <serial> to select one.")
+        sys.exit(1)
+
+    while True:
+        try:
+            choice = input("Select device index or serial: ").strip()
+        except EOFError:
+            print("Error: no device selected.")
+            sys.exit(1)
+        if not choice:
+            continue
+        if choice.isdigit():
+            idx = int(choice)
+            if 1 <= idx <= len(ready):
+                return ready[idx - 1]["serial"]
+        for dev in ready:
+            if dev["serial"] == choice:
+                return dev["serial"]
+        print("Invalid selection, please try again.")
+
+def wait_adb_device_ready(serial, timeout=ADB_ROOT_WAIT_SEC):
+    """Wait until the selected ADB device is back online after adb root."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        for dev in list_adb_devices():
+            if dev["serial"] == serial and dev["state"] == "device":
+                p = subprocess.run(
+                    ["adb", "-s", serial, "shell", "echo", "ok"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                if p.returncode == 0 and b"ok" in (p.stdout or b""):
+                    return True
+        if ":" in serial:
+            subprocess.run(
+                ["adb", "connect", serial],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+        time.sleep(0.5)
+    return False
+
+def ensure_adb_root(serial):
+    """Restart adbd as root on the selected device and wait until it is ready."""
+    print(f"Running adb -s {serial} root ...")
+    p = subprocess.run(
+        ["adb", "-s", serial, "root"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    out = _decode_output(p.stdout)
+    err = _decode_output(p.stderr)
+    msg = " ".join(x for x in (out, err) if x)
+    if msg:
+        print(msg)
+
+    lowered = msg.lower()
+    if p.returncode != 0 or "cannot run as root" in lowered or "production builds" in lowered:
+        print("Error: adb root failed. This tool needs a rooted adb session to read NPU debug nodes.")
+        sys.exit(1)
+
+    if not wait_adb_device_ready(serial):
+        print(f"Error: ADB device '{serial}' did not come back online after adb root.")
+        sys.exit(1)
+
+    id_out = subprocess.run(
+        ["adb", "-s", serial, "shell", "id"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    ident = _decode_output(id_out.stdout)
+    if "uid=0" not in ident:
+        print(f"Error: adb is not running as root on '{serial}'. Current id: {ident or 'unknown'}")
+        sys.exit(1)
+
+def prepare_adb(requested_serial=None):
+    """Discover ADB devices, select one if needed, then run adb root."""
+    global ADB_SERIAL
+    serial = select_adb_serial(requested_serial or os.environ.get("ANDROID_SERIAL"))
+    ADB_SERIAL = serial
+    print(f"Using ADB device: {serial}")
+    ensure_adb_root(serial)
+    print(f"ADB root ready: {serial}")
 
 def execute_shell(cmd: str):
     """Execute commands based on architecture: arm64 executes directly, x86 via adb."""
@@ -67,73 +228,146 @@ def execute_shell(cmd: str):
             stdout=subprocess.PIPE, stderr=subprocess.PIPE
         )
     else:
-        # Execute via ADB on x86
-        p = subprocess.run(
-            ["adb", "shell", cmd],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE
-        )
+        # Execute via ADB on x86, targeting the selected device
+        p = run_adb(["shell", cmd])
     out = (p.stdout or b"").decode(errors="ignore").strip()
     err = (p.stderr or b"").decode(errors="ignore").strip()
     return p.returncode, out, err
 
 def path_exists(path: str) -> bool:
     """Check whether the path exists based on the architecture."""
+    if IS_ARM64:
+        return os.path.exists(path)
     _, out, _ = execute_shell(f'[ -e "{path}" ] && echo YES || echo NO')
     return out.strip().endswith("YES")
 
+def write_node(path: str, value) -> None:
+    """Write a value to a sysfs/proc node, retrying with su if needed."""
+    if IS_ARM64:
+        try:
+            with open(path, "w") as f:
+                f.write(str(value))
+            return
+        except Exception:
+            pass
+    rc, _, err = execute_shell(f'echo {value} > "{path}"')
+    if rc != 0 or "Permission denied" in err:
+        execute_shell(f'su -c \'echo {value} > "{path}"\'')
+
+def list_dir(path: str):
+    """List directory entries on the target device."""
+    if IS_ARM64:
+        try:
+            return os.listdir(path)
+        except Exception:
+            pass
+    rc, out, _ = execute_shell(f'ls -1 "{path}"')
+    if (rc != 0 or not out):
+        rc, out, _ = execute_shell(f'ls "{path}"')
+    if rc != 0 or not out:
+        return []
+    # Some shells print multiple entries on one line, so split on any whitespace.
+    return [name.strip() for name in out.split() if name.strip()]
+
+def get_adla_devices():
+    """Discover ADLA instances under /sys/class/adla, e.g. adla0, adla1."""
+    global _adla_devices_cache
+    if _adla_devices_cache is not None:
+        return _adla_devices_cache
+
+    found = set()
+    for name in list_dir(ADLA_SYSFS_ROOT):
+        for token in re.findall(r"adla\d+", name):
+            found.add(token)
+
+    # Probe common instance names as a fallback when ls output is incomplete.
+    if IS_ARM64:
+        for i in range(16):
+            name = f"adla{i}"
+            if path_exists(f"{ADLA_SYSFS_ROOT}/{name}"):
+                found.add(name)
+    else:
+        _, out, _ = execute_shell(
+            'i=0; while [ $i -lt 16 ]; do '
+            '[ -e /sys/class/adla/adla$i ] && echo adla$i; '
+            'i=$((i+1)); done'
+        )
+        for token in re.findall(r"adla\d+", out or ""):
+            found.add(token)
+
+    devices = sorted(found, key=lambda n: int(n[4:]))
+    if devices:
+        _adla_devices_cache = devices
+    return devices
+
+def adla_device_node(dev: str, relpath: str) -> str:
+    return f"{ADLA_SYSFS_ROOT}/{dev}/device/{relpath}"
+
+def find_device_node(dev: str, candidates):
+    """Return the first existing node path among candidate relative paths."""
+    for relpath in candidates:
+        path = adla_device_node(dev, relpath)
+        if path_exists(path):
+            return path
+    return None
+
+def get_utilization_nodes():
+    """Return utilization node paths for every available ADLA device."""
+    global _utilization_nodes_cache
+    if _utilization_nodes_cache is not None:
+        return _utilization_nodes_cache
+
+    nodes = []
+    for dev in get_adla_devices():
+        path = find_device_node(dev, ("debug/utilization", "utilization"))
+        if path:
+            nodes.append(path)
+    if not nodes and path_exists(SOC_C302):
+        nodes = [SOC_C302]
+    if nodes:
+        _utilization_nodes_cache = nodes
+    return nodes
+
+def get_nn_loading_nodes():
+    """Return nn_loading node paths for every available ADLA device."""
+    global _nn_loading_nodes_cache
+    if _nn_loading_nodes_cache is not None:
+        return _nn_loading_nodes_cache
+
+    nodes = []
+    for dev in get_adla_devices():
+        path = find_device_node(dev, ("debug/nn_loading", "nn_loading"))
+        if path:
+            nodes.append(path)
+    if not nodes and path_exists(NN_LOADING_C302):
+        nodes = [NN_LOADING_C302]
+    if nodes:
+        _nn_loading_nodes_cache = nodes
+    return nodes
+
 def is_android_or_yocto_device():
-    return path_exists(SOC_OTHERS)
+    return bool(get_utilization_nodes()) and get_utilization_nodes()[0] != SOC_C302
 
 def enable_npu_utilization():
-    target = SOC_OTHERS if path_exists(SOC_OTHERS) else SOC_C302
-    rc, _, err = execute_shell(f'echo 1 > "{target}"')
-    if rc != 0 or "Permission denied" in err:
-        execute_shell(f'su -c \'echo 1 > "{target}"\'')
-
-def get_nn_loading_node():
-    """Get the nn_loading node path based on platform"""
-    if path_exists(NN_LOADING_OTHERS):
-        return NN_LOADING_OTHERS
-    elif path_exists(NN_LOADING_C302):
-        return NN_LOADING_C302
-    else:
-        return None
+    for target in get_utilization_nodes():
+        write_node(target, 1)
 
 def enable_nn_loading():
-    """Enable nn_loading recording"""
-    node = get_nn_loading_node()
-    if node:
-        rc, _, err = execute_shell(f'echo 1 > "{node}"')
-        if rc != 0 or "Permission denied" in err:
-            execute_shell(f'su -c \'echo 1 > "{node}"\'')
+    """Enable nn_loading recording on all ADLA devices."""
+    for node in get_nn_loading_nodes():
+        write_node(node, 1)
 
 def disable_nn_loading():
-    """Disable nn_loading recording"""
-    node = get_nn_loading_node()
-    if node:
-        rc, _, err = execute_shell(f'echo 0 > "{node}"')
-        if rc != 0 or "Permission denied" in err:
-            execute_shell(f'su -c \'echo 0 > "{node}"\'')
+    """Disable nn_loading recording on all ADLA devices."""
+    for node in get_nn_loading_nodes():
+        write_node(node, 0)
 
-def get_nn_loading():
-    """Get nn_loading percentage (0-100).
-
-    output format:
-    - "72" / "72 %" / "72%"
-    - "NPU0 50%, NPU1 60%" (multiple values output by one cat command)
-    """
-    node = get_nn_loading_node()
-    if not node:
+def _parse_nn_loading_output(out: str):
+    """Parse nn_loading output into a percentage or a list of percentages."""
+    if not out:
         return None
-    
-    _, out, err = _read_node(node)
-    
-    if err and "No such file" in err:
-        return None
-    
-    # clean output, remove leading and trailing whitespace
     out = out.strip()
-    
+
     # first parse multiple values with NPU label: NPU0 50%, NPU1 60%
     matches = re.findall(r"NPU\s*(\d+)\s*[:=]?\s*(\d+)\s*%?", out, re.I)
     if matches:
@@ -151,28 +385,93 @@ def get_nn_loading():
     except ValueError:
         return None
 
+def get_nn_loading():
+    """Get nn_loading percentage (0-100) for all ADLA devices.
+
+    output format:
+    - "72" / "72 %" / "72%"
+    - "NPU0 50%, NPU1 60%" (multiple values output by one cat command)
+    """
+    nodes = get_nn_loading_nodes()
+    if not nodes:
+        return None
+
+    values = []
+    for node in nodes:
+        _, out, err = _read_node(node)
+        if err and "No such file" in err:
+            continue
+        parsed = _parse_nn_loading_output(out)
+        if parsed is None:
+            continue
+        if isinstance(parsed, list):
+            values.extend(parsed)
+        else:
+            values.append(parsed)
+
+    if not values:
+        return None
+    # Keep scalar output for a single NPU so existing display stays unchanged.
+    if len(values) == 1:
+        return values[0]
+    return values
+
 def _read_node(path: str):
+    if IS_ARM64:
+        try:
+            with open(path, "r") as f:
+                return 0, f.read().strip(), ""
+        except Exception as e:
+            return 1, "", str(e)
     return execute_shell(f'cat "{path}"')
 
-def get_npu_utilization():
-    node = SOC_OTHERS if path_exists(SOC_OTHERS) else SOC_C302
-    _, out, err = _read_node(node)
-
-    if 'please' in out.lower():
-        enable_npu_utilization()
-        _, out, err = _read_node(node)
-
-    if err and "No such file" in err:
+def _parse_utilization_output(out: str):
+    """Parse utilization output into a list of percentages."""
+    if not out:
         return [0]
+
+    matches = re.findall(r"NPU\s*(\d+)\s*[:=]?\s*(-?\d+)\s*%?", out, re.I)
+    if matches:
+        pairs = [(int(i), int(v)) for i, v in matches]
+        pairs.sort(key=lambda x: x[0])
+        return [0 if v < 0 else max(0, min(100, v)) for _, v in pairs]
 
     m = re.search(r'(?:NPU\s*load|adla\s*utilization)?\s*:?\s*(-?\d+)\s*%', out, re.I)
     if not m:
         m = re.search(r'(-?\d+)', out)
     if m:
         v = int(m.group(1))
-        return [0] if v < 0 else [v]
-
+        return [0] if v < 0 else [max(0, min(100, v))]
     return [0]
+
+def get_npu_utilization():
+    nodes = get_utilization_nodes()
+    if not nodes:
+        return [0]
+
+    readings = []
+    need_enable = False
+    for node in nodes:
+        _, out, err = _read_node(node)
+        readings.append((out, err))
+        if out and 'please' in out.lower():
+            need_enable = True
+
+    if need_enable:
+        enable_npu_utilization()
+        readings = []
+        for node in nodes:
+            _, out, err = _read_node(node)
+            readings.append((out, err))
+
+    values = []
+    for out, err in readings:
+        if err and "No such file" in err:
+            values.append(0)
+            continue
+        values.extend(_parse_utilization_output(out))
+
+    return values if values else [0]
 
 # get CPU loading
 def read_cpu_times():
@@ -183,8 +482,7 @@ def read_cpu_times():
             lines = f.read().splitlines()
     else:
         # Reading via ADB on x86
-        result = subprocess.run(['adb', 'shell', 'cat', '/proc/stat'], 
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        result = run_adb(['shell', 'cat', '/proc/stat'])
         if result.returncode != 0:
             return []
         lines = result.stdout.decode().splitlines()
@@ -267,20 +565,32 @@ def get_cpu_usage():
     return usage
 
 def get_npudriver_version():
-    if path_exists(SOC_OTHERS):
-        version_node = "/sys/class/adla/adla0/device/kmd_version"
-    else:
-        version_node = "/proc/mbp/adla_version"
+    """Read one driver version. All ADLA instances share the same KMD version."""
+    devices = get_adla_devices()
+    version_nodes = []
+    if devices:
+        version_nodes = [adla_device_node(dev, "kmd_version") for dev in devices]
+    version_nodes.append("/proc/mbp/adla_version")
 
-    rc, out, err = execute_shell(f'cat "{version_node}"')
-    if rc != 0 or not out:
-        return f"Failed to read version: {err}"
+    last_err = ""
+    for version_node in version_nodes:
+        if devices and version_node != "/proc/mbp/adla_version" and not path_exists(version_node):
+            continue
+        rc, out, err = _read_node(version_node)
+        if rc != 0 or not out:
+            last_err = err
+            continue
+        # Keep the full version string, including forms like 2.0.2.164_1.164.0
+        match = re.search(r'ADLA\s*Version\s*:\s*(\S+)', out, re.I)
+        if match:
+            return match.group(1)
+        token = out.strip().splitlines()[0].strip()
+        if token:
+            return token
 
-    # supports both regular and debug versions
-    match = re.search(r'ADLA\s*Version\s*:\s*([\d\.]+(?:-[\w]+)?)', out, re.I)
-    if match:
-        return match.group(1)
-    return None
+    if last_err:
+        return f"Failed to read version: {last_err}"
+    return "unknown"
 
 def get_memory_usage():
     """Obtain memory usage with a more accurate calculation method"""
@@ -293,8 +603,7 @@ def get_memory_usage():
             return None
     else:
         # Reading via ADB on x86
-        result = subprocess.run(['adb', 'shell', 'cat', '/proc/meminfo'], 
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        result = run_adb(['shell', 'cat', '/proc/meminfo'])
         if result.returncode != 0:
             return None
         mem_info = result.stdout.decode()
@@ -447,7 +756,7 @@ def terminalShow(stdscr):
             cpu_load = get_cpu_usage()
             memory_usage_percent = get_memory_usage()
             nn_loading_percent = get_nn_loading()
-            npu_driver_version = "AMLNPU Driver: v" + get_npudriver_version()
+            npu_driver_version = "AMLNPU Driver: v" + (get_npudriver_version() or "unknown")
             tool_version_line = f"AMLNPU Utilization Monitor v{__version__}"
 
             stdscr.clear()
@@ -473,24 +782,26 @@ def terminalShow(stdscr):
                 y += 1
 
             # === Draw NPU Loading ===
-            if nn_loading_percent is not None:
+            y += 1
+            stdscr.addstr(y, 2, "[NPU Loading]")
+            y += 1
+            if nn_loading_percent is None:
+                stdscr.addstr(y, 4, "not supported by this driver")
                 y += 1
-                stdscr.addstr(y, 2, "[NPU Loading]")
-                y += 1
-                if isinstance(nn_loading_percent, list):
-                    for i, v in enumerate(nn_loading_percent):
-                        draw_usage_bar(stdscr, y, 4, f"NPU{i}", v)
-                        y += 1
-                else:
-                    draw_usage_bar(stdscr, y, 4, "NPU", nn_loading_percent)
+            elif isinstance(nn_loading_percent, list):
+                for i, v in enumerate(nn_loading_percent):
+                    draw_usage_bar(stdscr, y, 4, f"NPU{i}", v)
                     y += 1
+            else:
+                draw_usage_bar(stdscr, y, 4, "NPU0", nn_loading_percent)
+                y += 1
 
-            # === Draw CPU Loads (Display up to 8 cores) ===
+            # === Draw CPU Loads ===
             if cpu_load and len(cpu_load) > 0:
                 y += 1
                 stdscr.addstr(y, 2, "[CPU Loading]")
                 y += 1
-                for i, load in enumerate(cpu_load[:8]):
+                for i, load in enumerate(cpu_load):
                     draw_usage_bar(stdscr, y, 4, f"CPU{i+1}", load)
                     y += 1
 
@@ -569,22 +880,24 @@ def textShow():
             print()
             
             # Display NPU Loading
-            if nn_loading_percent is not None:
-                print("[NPU Loading]")
-                if isinstance(nn_loading_percent, list):
-                    for i, v in enumerate(nn_loading_percent):
-                        bar = "|" * int(v / 2)
-                        print(f"NPU{i:>4}: [{bar:<50}] {float(v):>5.1f}%")
-                    print()
-                else:
-                    bar = "|" * int(nn_loading_percent / 2)
-                    print(f"NPU   0: [{bar:<50}] {nn_loading_percent:>5.1f}%")
-                    print()
+            print("[NPU Loading]")
+            if nn_loading_percent is None:
+                print("NPU Loading: not supported by this driver")
+                print()
+            elif isinstance(nn_loading_percent, list):
+                for i, v in enumerate(nn_loading_percent):
+                    bar = "|" * int(v / 2)
+                    print(f"NPU{i:>4}: [{bar:<50}] {float(v):>5.1f}%")
+                print()
+            else:
+                bar = "|" * int(nn_loading_percent / 2)
+                print(f"NPU   0: [{bar:<50}] {nn_loading_percent:>5.1f}%")
+                print()
             
             # Display CPU load
             if cpu_load and len(cpu_load) > 0:
                 print("[CPU Loading]")
-                for i, load in enumerate(cpu_load[:8]):
+                for i, load in enumerate(cpu_load):
                     bar = "|" * int(load / 2)
                     print(f"CPU{i+1:>4}: [{bar:<50}] {load:>5.1f}%")
                 print()
@@ -593,16 +906,30 @@ def textShow():
             print("[Memory Usage]")
             if memory_usage_percent is not None:
                 bar = "|" * int(memory_usage_percent / 2)
-                print(f"Memory: [{bar:<50}] {memory_usage_percent:>5.1f}%")
+                print(f"Memory : [{bar:<50}] {memory_usage_percent:>5.1f}%")
             else:
-                print("Memory: [Failed to read memory info]")
+                print("Memory : [Failed to read memory info]")
             
             time.sleep(0.5)  # Refreshes every 0.5 seconds
             
     except KeyboardInterrupt:
         print("\n\nExiting...")
 
+def parse_args():
+    parser = argparse.ArgumentParser(description="AMLNPU Utilization Monitor")
+    parser.add_argument(
+        "-s", "--serial",
+        help="ADB device serial to monitor. Required when multiple devices are connected.",
+    )
+    return parser.parse_args()
+
 if __name__ == "__main__":
+    args = parse_args()
+
+    # Host PC monitoring uses ADB: select the target device first, then adb root.
+    if not IS_ARM64:
+        prepare_adb(args.serial)
+
     # Windows: default to text mode unless curses is available.
     if os.name == "nt":
         if curses is None:
